@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ランダム着信・第一声練習</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Meiryo", sans-serif;
+      background: #111418;
+      color: #f3f4f6;
+      margin: 0;
+      padding: 20px;
+      display: flex;
+      justify-content: center;
+      min-height: 100vh;
+    }
+    .app {
+      width: 100%;
+      max-width: 460px;
+      background: #1b2028;
+      border-radius: 16px;
+      padding: 20px;
+      align-self: flex-start;
+      border: 1px solid #2b3340;
+    }
+    h1 {
+      font-size: 18px;
+      margin: 0 0 14px;
+      font-weight: 700;
+    }
+    label {
+      display: block;
+      font-size: 13px;
+      color: #cbd5e1;
+      margin-bottom: 6px;
+    }
+    input[type="text"], input[type="number"] {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid #334155;
+      background: #0f1318;
+      color: #ffffff;
+      font-size: 15px;
+      margin-bottom: 12px;
+    }
+    .row {
+      display: flex;
+      gap: 10px;
+    }
+    .row > div {
+      flex: 1;
+    }
+    .screen {
+      margin: 14px 0;
+      padding: 24px 16px;
+      border-radius: 14px;
+      background: #0f1318;
+      border: 2px solid #2a3341;
+      text-align: center;
+      min-height: 160px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      transition: border-color 0.2s ease;
+    }
+    .screen.ringing {
+      border-color: #38bdf8;
+      animation: pulse 1s infinite;
+    }
+    .screen.talking {
+      border-color: #22c55e;
+    }
+    @keyframes pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.28); }
+      50% { box-shadow: 0 0 0 10px rgba(56, 189, 248, 0); }
+    }
+    .status {
+      font-size: 14px;
+      color: #94a3b8;
+      margin-bottom: 10px;
+    }
+    .phrase {
+      font-size: 22px;
+      font-weight: 700;
+      line-height: 1.5;
+      color: #ffffff;
+      word-break: break-word;
+    }
+    .actions {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    button {
+      width: 100%;
+      padding: 14px;
+      font-size: 16px;
+      font-weight: 700;
+      border: none;
+      border-radius: 12px;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.38;
+      cursor: not-allowed;
+    }
+    .btn-start {
+      background: #2563eb;
+      color: #ffffff;
+    }
+    .btn-answer {
+      background: #16a34a;
+      color: #ffffff;
+    }
+    .btn-next {
+      background: #334155;
+      color: #ffffff;
+    }
+    .btn-stop {
+      background: #475569;
+      color: #e2e8f0;
+    }
+    .meta {
+      margin-top: 14px;
+      font-size: 13px;
+      color: #94a3b8;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <h1>ランダム着信・第一声練習</h1>
+
+    <label for="phraseInput">発声する社名・挨拶</label>
+    <input id="phraseInput" type="text" value="お電話ありがとうございます、〇〇株式会社でございます" />
+
+    <div class="row">
+      <div>
+        <label for="minSec">着信間隔 最小（秒）</label>
+        <input id="minSec" type="number" min="1" max="120" value="3" />
+      </div>
+      <div>
+        <label for="maxSec">着信間隔 最大（秒）</label>
+        <input id="maxSec" type="number" min="1" max="180" value="10" />
+      </div>
+    </div>
+
+    <div id="screen" class="screen">
+      <div id="status" class="status">停止中</div>
+      <div id="phraseDisplay" class="phrase">「練習開始」を押してください</div>
+    </div>
+
+    <div class="actions">
+      <button id="startBtn" class="btn-start">練習開始（ランダム着信）</button>
+      <button id="answerBtn" class="btn-answer" disabled>応答する</button>
+      <button id="nextBtn" class="btn-next" disabled>言い終えた（次のランダム着信へ）</button>
+      <button id="stopBtn" class="btn-stop" disabled>停止する</button>
+    </div>
+
+    <div class="meta">
+      <span id="countText">発声回数: 0回</span>
+      <span>※簡易ビープ音で着信通知</span>
+    </div>
+  </div>
+
+  <script>
+    const phraseInput = document.getElementById("phraseInput");
+    const minSecInput = document.getElementById("minSec");
+    const maxSecInput = document.getElementById("maxSec");
+    const screenEl = document.getElementById("screen");
+    const statusEl = document.getElementById("status");
+    const phraseDisplayEl = document.getElementById("phraseDisplay");
+    const startBtn = document.getElementById("startBtn");
+    const answerBtn = document.getElementById("answerBtn");
+    const nextBtn = document.getElementById("nextBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const countText = document.getElementById("countText");
+
+    let timerId = null;
+    let ringIntervalId = null;
+    let audioCtx = null;
+    let count = 0;
+    let state = "idle"; // idle | waiting | ringing | talking
+
+    function playRingBeep() {
+      try {
+        if (!audioCtx) {
+          const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+          audioCtx = new AudioContextClass();
+        }
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume();
+        }
+        const now = audioCtx.currentTime;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(880, now);
+        gain.gain.setValueAtTime(0.08, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.36);
+      } catch (_) {}
+    }
+
+    function clearTimers() {
+      if (timerId) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (ringIntervalId) {
+        clearInterval(ringIntervalId);
+        ringIntervalId = null;
+      }
+    }
+
+    function setScreenStyle(mode) {
+      screenEl.classList.remove("ringing", "talking");
+      if (mode === "ringing") screenEl.classList.add("ringing");
+      if (mode === "talking") screenEl.classList.add("talking");
+    }
+
+    function startWaitingCycle() {
+      clearTimers();
+      state = "waiting";
+      setScreenStyle("waiting");
+
+      const minVal = Math.max(1, Number(minSecInput.value) || 3);
+      const maxVal = Math.max(minVal, Number(maxSecInput.value) || 10);
+      const delaySec = Math.floor(Math.random() * (maxVal - minVal + 1)) + minVal;
+
+      statusEl.textContent = `ランダム待機中（約${delaySec}秒後に着信）`;
+      phraseDisplayEl.textContent = "息を整えて待機してください";
+
+      startBtn.disabled = true;
+      answerBtn.disabled = true;
+      nextBtn.disabled = true;
+      stopBtn.disabled = false;
+
+      timerId = setTimeout(() => {
+        if (state !== "waiting") return;
+        state = "ringing";
+        setScreenStyle("ringing");
+        statusEl.textContent = "着信中！";
+        phraseDisplayEl.textContent = "「応答する」を押してください";
+
+        answerBtn.disabled = false;
+        nextBtn.disabled = true;
+        stopBtn.disabled = false;
+
+        playRingBeep();
+        ringIntervalId = setInterval(playRingBeep, 1200);
+      }, delaySec * 1000);
+    }
+
+    function answerCall() {
+      if (state !== "ringing") return;
+      clearTimers();
+      state = "talking";
+      setScreenStyle("talking");
+
+      const text = phraseInput.value.trim() || "お電話ありがとうございます";
+      statusEl.textContent = "応答しました — 一呼吸置いて声に出してください";
+      phraseDisplayEl.textContent = text;
+
+      startBtn.disabled = true;
+      answerBtn.disabled = true;
+      nextBtn.disabled = false;
+      stopBtn.disabled = false;
+    }
+
+    function finishAndGoNext() {
+      if (state !== "talking") return;
+      count += 1;
+      countText.textContent = `発声回数: ${count}回`;
+      startWaitingCycle();
+    }
+
+    function stopAll() {
+      clearTimers();
+      state = "idle";
+      setScreenStyle("idle");
+      statusEl.textContent = "停止中";
+      phraseDisplayEl.textContent = "「練習開始」を押してください";
+
+      startBtn.disabled = false;
+      answerBtn.disabled = true;
+      nextBtn.disabled = true;
+      stopBtn.disabled = true;
+    }
+
+    startBtn.addEventListener("click", startWaitingCycle);
+    answerBtn.addEventListener("click", answerCall);
+    nextBtn.addEventListener("click", finishAndGoNext);
+    stopBtn.addEventListener("click", stopAll);
+  </script>
+</body>
+</html>
