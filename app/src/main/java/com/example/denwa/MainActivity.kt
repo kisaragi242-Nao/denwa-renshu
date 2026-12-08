@@ -3,8 +3,9 @@ package com.example.denwa
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
-import android.media.AudioManager
-import android.media.ToneGenerator
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -14,17 +15,22 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.text.InputType
 import android.view.Gravity
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import kotlin.math.PI
+import kotlin.math.sin
 import kotlin.random.Random
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var phraseInput: EditText
+    private lateinit var toneSpinner: Spinner
     private lateinit var minSecInput: EditText
     private lateinit var maxSecInput: EditText
     private lateinit var statusText: TextView
@@ -36,24 +42,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var stopBtn: Button
 
     private val handler = Handler(Looper.getMainLooper())
-    private var toneGenerator: ToneGenerator? = null
     private var state = "idle" // idle | waiting | ringing | talking
     private var count = 0
+    private var ringThread: Thread? = null
 
-    private val ringRunnable = object : Runnable {
-        override fun run() {
-            if (state != "ringing") return
-            playRingToneAndVibrate()
-            handler.postDelayed(this, 1800L)
-        }
-    }
+    @Volatile
+    private var isRingingActive = false
 
     private var waitRunnable: Runnable? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        toneGenerator = ToneGenerator(AudioManager.STREAM_RING, 80)
 
         val scrollView = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#111418"))
@@ -70,7 +69,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, 32)
+            setPadding(0, 0, 0, 28)
         }
         root.addView(title)
 
@@ -78,8 +77,43 @@ class MainActivity : AppCompatActivity() {
         phraseInput = createEditText("お電話ありがとうございます、〇〇株式会社でございます", InputType.TYPE_CLASS_TEXT)
         root.addView(phraseInput)
 
+        root.addView(createLabel("NTT αZX 着信音パターン"))
+        toneSpinner = Spinner(this).apply {
+            setBackgroundColor(Color.parseColor("#0F1318"))
+            setPadding(16, 16, 16, 16)
+        }
+        val toneOptions = listOf(
+            "αZX 外線標準（プルルルル… 電子ベル1）",
+            "αZX 外線高め（ピロロロロ… 電子ベル2）",
+            "αZX 内線着信（ピピッ・ピピッ 短音2回）"
+        )
+        val adapter = object : ArrayAdapter<String>(
+            this,
+            android.R.layout.simple_spinner_item,
+            toneOptions
+        ) {
+            override fun getView(position: Int, convertView: android.view.View?, parent: android.view.ViewGroup): android.view.View {
+                val view = super.getView(position, convertView, parent) as TextView
+                view.setTextColor(Color.WHITE)
+                view.textSize = 15f
+                return view
+            }
+
+            override fun getDropDownView(position: Int, convertView: android.view.View?, parent: android.view.ViewGroup): android.view.View {
+                val view = super.getDropDownView(position, convertView, parent) as TextView
+                view.setTextColor(Color.WHITE)
+                view.setBackgroundColor(Color.parseColor("#1B2028"))
+                view.setPadding(32, 28, 32, 28)
+                view.textSize = 15f
+                return view
+            }
+        }
+        toneSpinner.adapter = adapter
+        root.addView(toneSpinner)
+
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 12, 0, 0)
         }
         val leftCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -216,7 +250,7 @@ class MainActivity : AppCompatActivity() {
     private fun clearAllCallbacks() {
         waitRunnable?.let { handler.removeCallbacks(it) }
         waitRunnable = null
-        handler.removeCallbacks(ringRunnable)
+        stopRingLoop()
     }
 
     private fun startWaiting() {
@@ -237,7 +271,7 @@ class MainActivity : AppCompatActivity() {
             updateButtons()
             statusText.text = "着信中！"
             phraseDisplay.text = "「応答する」を押してください"
-            handler.post(ringRunnable)
+            startRingLoop(toneSpinner.selectedItemPosition)
         }
         waitRunnable = runnable
         handler.postDelayed(runnable, delaySec * 1000L)
@@ -269,11 +303,150 @@ class MainActivity : AppCompatActivity() {
         phraseDisplay.text = "「練習開始」を押してください"
     }
 
-    private fun playRingToneAndVibrate() {
-        try {
-            toneGenerator?.startTone(ToneGenerator.TONE_SUP_RINGTONE, 750)
-        } catch (_: Exception) {}
+    private fun buildAlphaZxPcm(sampleRate: Int, toneType: Int): Pair<ShortArray, Long> {
+        return when (toneType) {
+            // パターン1: αZX 外線高め（ピロロロロ… 澄んだ高音電子ベル）
+            1 -> {
+                val durationSec = 0.95
+                val totalSamples = (sampleRate * durationSec).toInt()
+                val pcm = ShortArray(totalSamples)
+                val freqA = 1318.5 // E6
+                val freqB = 1568.0 // G6
+                val switchHz = 20.0
+                for (i in 0 until totalSamples) {
+                    val t = i.toDouble() / sampleRate
+                    val freq = if (((t * switchHz) % 1.0) < 0.5) freqA else freqB
+                    val wave = sin(2.0 * PI * freq * t) + 0.12 * sin(2.0 * PI * freq * 2.0 * t)
+                    val env = when {
+                        t < 0.015 -> t / 0.015
+                        t > durationSec - 0.03 -> (durationSec - t) / 0.03
+                        else -> 1.0
+                    }
+                    pcm[i] = (wave * 0.50 * env * Short.MAX_VALUE)
+                        .toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                }
+                Pair(pcm, 1850L)
+            }
 
+            // パターン2: αZX 内線着信（ピピッ・ピピッ と2回短く鳴る電子音）
+            2 -> {
+                val durationSec = 0.42
+                val totalSamples = (sampleRate * durationSec).toInt()
+                val pcm = ShortArray(totalSamples)
+                val freq = 1046.5 // C6
+                for (i in 0 until totalSamples) {
+                    val t = i.toDouble() / sampleRate
+                    // 0.00〜0.14s鳴動, 0.14〜0.24s無音, 0.24〜0.38s鳴動
+                    val active = (t in 0.0..0.14) || (t in 0.24..0.38)
+                    val sampleVal = if (active) {
+                        val localT = if (t <= 0.14) t else (t - 0.24)
+                        val env = when {
+                            localT < 0.01 -> localT / 0.01
+                            localT > 0.12 -> (0.14 - localT) / 0.02
+                            else -> 1.0
+                        }.coerceIn(0.0, 1.0)
+                        val wave = sin(2.0 * PI * freq * t) + 0.15 * sin(2.0 * PI * freq * 2.0 * t)
+                        (wave * 0.52 * env * Short.MAX_VALUE).toInt()
+                    } else {
+                        0
+                    }
+                    pcm[i] = sampleVal.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                }
+                Pair(pcm, 1500L)
+            }
+
+            // デフォルト（パターン0）: αZX 外線標準（NTTビジネスフォン定番の軽快な「プルルルル…」電子ベル）
+            else -> {
+                val durationSec = 1.0
+                val totalSamples = (sampleRate * durationSec).toInt()
+                val pcm = ShortArray(totalSamples)
+                val freqA = 987.8  // B5
+                val freqB = 1244.5 // D#6（NTT電子着信音らしい長三度インターバル）
+                val switchHz = 18.0
+                for (i in 0 until totalSamples) {
+                    val t = i.toDouble() / sampleRate
+                    val freq = if (((t * switchHz) % 1.0) < 0.5) freqA else freqB
+                    val wave = sin(2.0 * PI * freq * t) + 0.15 * sin(2.0 * PI * freq * 2.0 * t)
+                    val env = when {
+                        t < 0.015 -> t / 0.015
+                        t > durationSec - 0.03 -> (durationSec - t) / 0.03
+                        else -> 1.0
+                    }
+                    pcm[i] = (wave * 0.52 * env * Short.MAX_VALUE)
+                        .toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                }
+                Pair(pcm, 1900L)
+            }
+        }
+    }
+
+    private fun startRingLoop(toneType: Int) {
+        stopRingLoop()
+        isRingingActive = true
+
+        ringThread = Thread {
+            val sampleRate = 22050
+            val (pcm, pauseMs) = buildAlphaZxPcm(sampleRate, toneType)
+            val burstMs = (pcm.size * 1000L) / sampleRate
+
+            val minBuffer = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(maxOf(minBuffer, pcm.size * 2))
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+
+            try {
+                track.write(pcm, 0, pcm.size)
+
+                while (isRingingActive && !Thread.currentThread().isInterrupted) {
+                    vibrateOnce()
+                    track.stop()
+                    track.reloadStaticData()
+                    track.play()
+
+                    val totalWait = burstMs + pauseMs
+                    var elapsed = 0L
+                    while (isRingingActive && elapsed < totalWait) {
+                        Thread.sleep(40L)
+                        elapsed += 40L
+                    }
+                }
+            } catch (_: InterruptedException) {
+            } catch (_: Exception) {
+            } finally {
+                try {
+                    track.stop()
+                    track.release()
+                } catch (_: Exception) {}
+            }
+        }.apply { start() }
+    }
+
+    private fun stopRingLoop() {
+        isRingingActive = false
+        ringThread?.interrupt()
+        ringThread = null
+    }
+
+    private fun vibrateOnce() {
         try {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val manager = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
@@ -283,18 +456,16 @@ class MainActivity : AppCompatActivity() {
                 getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createOneShot(450, VibrationEffect.DEFAULT_AMPLITUDE))
+                vibrator.vibrate(VibrationEffect.createOneShot(350, VibrationEffect.DEFAULT_AMPLITUDE))
             } else {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(450)
+                vibrator.vibrate(350)
             }
         } catch (_: Exception) {}
     }
 
     override fun onDestroy() {
         clearAllCallbacks()
-        toneGenerator?.release()
-        toneGenerator = null
         super.onDestroy()
     }
 }
