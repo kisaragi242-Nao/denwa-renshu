@@ -168,7 +168,7 @@
 
     <div class="meta">
       <span id="countText">発声回数: 0回</span>
-      <span>※簡易ビープ音で着信通知</span>
+      <span>※プルルル呼び出し音再生</span>
     </div>
   </div>
 
@@ -191,7 +191,9 @@
     let count = 0;
     let state = "idle"; // idle | waiting | ringing | talking
 
-    function playRingBeep() {
+    // 「プルルル…」の1バースト（約0.65秒）を生成する
+    function playPurururuBurst() {
+      if (state !== "ringing") return;
       try {
         if (!audioCtx) {
           const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -200,110 +202,30 @@
         if (audioCtx.state === "suspended") {
           audioCtx.resume();
         }
+
         const now = audioCtx.currentTime;
         const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(880, now);
-        gain.gain.setValueAtTime(0.08, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.start(now);
-        osc.stop(now + 0.36);
-      } catch (_) {}
-    }
+        const lfo = audioCtx.createOscillator();
+        const lfoGain = audioCtx.createGain();
+        const mainGain = audioCtx.createGain();
 
-    function clearTimers() {
-      if (timerId) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
-      if (ringIntervalId) {
-        clearInterval(ringIntervalId);
-        ringIntervalId = null;
-      }
-    }
+        // 基本音（740Hz付近の電話音イメージ）に、28Hzの高速変調をかけて「プルルル」感を出す
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(740, now);
 
-    function setScreenStyle(mode) {
-      screenEl.classList.remove("ringing", "talking");
-      if (mode === "ringing") screenEl.classList.add("ringing");
-      if (mode === "talking") screenEl.classList.add("talking");
-    }
+        lfo.type = "sine";
+        lfo.frequency.setValueAtTime(28, now);
+        lfoGain.gain.setValueAtTime(55, now);
 
-    function startWaitingCycle() {
-      clearTimers();
-      state = "waiting";
-      setScreenStyle("waiting");
+        const burstDuration = 0.65;
+        mainGain.gain.setValueAtTime(0.0001, now);
+        mainGain.gain.linearRampToValueAtTime(0.14, now + 0.03);
+        mainGain.gain.setValueAtTime(0.14, now + burstDuration - 0.05);
+        mainGain.gain.exponentialRampToValueAtTime(0.0001, now + burstDuration);
 
-      const minVal = Math.max(1, Number(minSecInput.value) || 3);
-      const maxVal = Math.max(minVal, Number(maxSecInput.value) || 10);
-      const delaySec = Math.floor(Math.random() * (maxVal - minVal + 1)) + minVal;
+        lfo.connect(lfoGain);
+        lfoGain.connect(osc.frequency);
 
-      statusEl.textContent = `ランダム待機中（約${delaySec}秒後に着信）`;
-      phraseDisplayEl.textContent = "息を整えて待機してください";
+        osc.connect(mainGain);
+        mainGain.connect(audioCtx.destination);
 
-      startBtn.disabled = true;
-      answerBtn.disabled = true;
-      nextBtn.disabled = true;
-      stopBtn.disabled = false;
-
-      timerId = setTimeout(() => {
-        if (state !== "waiting") return;
-        state = "ringing";
-        setScreenStyle("ringing");
-        statusEl.textContent = "着信中！";
-        phraseDisplayEl.textContent = "「応答する」を押してください";
-
-        answerBtn.disabled = false;
-        nextBtn.disabled = true;
-        stopBtn.disabled = false;
-
-        playRingBeep();
-        ringIntervalId = setInterval(playRingBeep, 1200);
-      }, delaySec * 1000);
-    }
-
-    function answerCall() {
-      if (state !== "ringing") return;
-      clearTimers();
-      state = "talking";
-      setScreenStyle("talking");
-
-      const text = phraseInput.value.trim() || "お電話ありがとうございます";
-      statusEl.textContent = "応答しました — 一呼吸置いて声に出してください";
-      phraseDisplayEl.textContent = text;
-
-      startBtn.disabled = true;
-      answerBtn.disabled = true;
-      nextBtn.disabled = false;
-      stopBtn.disabled = false;
-    }
-
-    function finishAndGoNext() {
-      if (state !== "talking") return;
-      count += 1;
-      countText.textContent = `発声回数: ${count}回`;
-      startWaitingCycle();
-    }
-
-    function stopAll() {
-      clearTimers();
-      state = "idle";
-      setScreenStyle("idle");
-      statusEl.textContent = "停止中";
-      phraseDisplayEl.textContent = "「練習開始」を押してください";
-
-      startBtn.disabled = false;
-      answerBtn.disabled = true;
-      nextBtn.disabled = true;
-      stopBtn.disabled = true;
-    }
-
-    startBtn.addEventListener("click", startWaitingCycle);
-    answerBtn.addEventListener("click", answerCall);
-    nextBtn.addEventListener("click", finishAndGoNext);
-    stopBtn.addEventListener("click", stopAll);
-  </script>
-</body>
-</html>
